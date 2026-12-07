@@ -8,6 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -16,6 +17,9 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.Executors
 import kotlin.random.Random
 
 class ClickerAccessibilityService : AccessibilityService() {
@@ -28,12 +32,17 @@ class ClickerAccessibilityService : AccessibilityService() {
     private var targetView: View? = null
     private var controlBarView: View? = null
     private var btnToggleRef: TextView? = null
+    private var txtPingRef: TextView? = null
     private lateinit var targetParams: WindowManager.LayoutParams
     private lateinit var controlParams: WindowManager.LayoutParams
 
     private val handler = Handler(Looper.getMainLooper())
+    private val pingExecutor = Executors.newSingleThreadExecutor()
+
     @Volatile
     private var isClicking = false
+    @Volatile
+    private var isWidgetVisible = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -41,7 +50,6 @@ class ClickerAccessibilityService : AccessibilityService() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     }
 
-    // Volume Down button acts as an instant hardware STOP switch
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN) {
             if (isClicking) {
@@ -108,7 +116,8 @@ class ClickerAccessibilityService : AccessibilityService() {
 
         val barLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(20, 14, 20, 14)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(18, 12, 18, 12)
             background = GradientDrawable().apply {
                 cornerRadius = 45f
                 setColor(Color.parseColor("#EE181818"))
@@ -120,22 +129,30 @@ class ClickerAccessibilityService : AccessibilityService() {
             text = "⠿"
             textSize = 18f
             setTextColor(Color.LTGRAY)
-            setPadding(16, 12, 20, 12)
+            setPadding(12, 10, 16, 10)
         }
 
         val btnToggle = TextView(this).apply {
             text = "▶ START"
-            textSize = 16f
+            textSize = 15f
             setTextColor(Color.parseColor("#00FF88"))
-            setPadding(28, 14, 28, 14)
+            setPadding(20, 12, 20, 12)
         }
         btnToggleRef = btnToggle
 
+        val txtPing = TextView(this).apply {
+            text = "--ms"
+            textSize = 13f
+            setTextColor(Color.parseColor("#FFCC00"))
+            setPadding(14, 10, 14, 10)
+        }
+        txtPingRef = txtPing
+
         val btnClose = TextView(this).apply {
             text = "✕"
-            textSize = 18f
+            textSize = 17f
             setTextColor(Color.parseColor("#FF2A55"))
-            setPadding(24, 14, 20, 14)
+            setPadding(18, 12, 14, 12)
         }
 
         btnToggle.setOnClickListener {
@@ -179,6 +196,7 @@ class ClickerAccessibilityService : AccessibilityService() {
 
         barLayout.addView(btnDrag)
         barLayout.addView(btnToggle)
+        barLayout.addView(txtPing)
         barLayout.addView(btnClose)
         controlBarView = barLayout
 
@@ -190,12 +208,56 @@ class ClickerAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 100
+            x = 80
             y = 250
         }
 
         windowManager.addView(targetView, targetParams)
         windowManager.addView(controlBarView, controlParams)
+        isWidgetVisible = true
+        startRealPingMonitor()
+    }
+
+    private fun startRealPingMonitor() {
+        pingExecutor.execute {
+            while (isWidgetVisible) {
+                val rtt = measureTcpLatency("dynamodb.us-east-1.amazonaws.com", 443)
+                handler.post {
+                    if (!isWidgetVisible) return@post
+                    if (rtt >= 0) {
+                        txtPingRef?.text = "${rtt}ms"
+                        val color = when {
+                            rtt < 180 -> "#00FF88"
+                            rtt < 260 -> "#FFCC00"
+                            else -> "#FF2A55"
+                        }
+                        txtPingRef?.setTextColor(Color.parseColor(color))
+                    } else {
+                        txtPingRef?.text = "ERR"
+                        txtPingRef?.setTextColor(Color.parseColor("#FF2A55"))
+                    }
+                }
+                try {
+                    Thread.sleep(2000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+    }
+
+    private fun measureTcpLatency(host: String, port: Int): Long {
+        return try {
+            val socket = Socket()
+            val address = InetSocketAddress(host, port)
+            val start = SystemClock.elapsedRealtime()
+            socket.connect(address, 2500)
+            val end = SystemClock.elapsedRealtime()
+            socket.close()
+            end - start
+        } catch (_: Exception) {
+            -1L
+        }
     }
 
     private fun startClickingLoop() {
@@ -250,11 +312,13 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     private fun removeFloatingWidgets() {
+        isWidgetVisible = false
         targetView?.let { windowManager.removeView(it) }
         controlBarView?.let { windowManager.removeView(it) }
         targetView = null
         controlBarView = null
         btnToggleRef = null
+        txtPingRef = null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -266,6 +330,7 @@ class ClickerAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         removeFloatingWidgets()
+        pingExecutor.shutdownNow()
         instance = null
     }
 }
