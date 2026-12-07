@@ -1,16 +1,16 @@
 package com.bala.fastclicker
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import android.graphics.Color
-import android.view.Gravity
-import android.widget.LinearLayout
 
 class MainActivity : AppCompatActivity() {
 
@@ -25,7 +25,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "FAST CLICKER PRO"
+            text = "FAST CLICKER PRO v2"
             textSize = 24f
             setTextColor(Color.parseColor("#00FF88"))
             gravity = Gravity.CENTER
@@ -90,4 +90,3 @@ class MainActivity : AppCompatActivity() {
         setContentView(layout)
     }
 }
-
