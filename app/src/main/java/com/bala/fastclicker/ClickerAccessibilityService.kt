@@ -2,6 +2,7 @@ package com.bala.fastclicker
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.annotation.SuppressLint
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -60,6 +61,7 @@ class ClickerAccessibilityService : AccessibilityService() {
         return super.onKeyEvent(event)
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     fun showFloatingWidgets() {
         if (targetView != null) return
 
@@ -117,7 +119,7 @@ class ClickerAccessibilityService : AccessibilityService() {
         val barLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(18, 12, 18, 12)
+            setPadding(20, 14, 20, 14)
             background = GradientDrawable().apply {
                 cornerRadius = 45f
                 setColor(Color.parseColor("#EE181818"))
@@ -129,14 +131,14 @@ class ClickerAccessibilityService : AccessibilityService() {
             text = "⠿"
             textSize = 18f
             setTextColor(Color.LTGRAY)
-            setPadding(12, 10, 16, 10)
+            setPadding(14, 12, 18, 12)
         }
 
         val btnToggle = TextView(this).apply {
             text = "▶ START"
-            textSize = 15f
+            textSize = 16f
             setTextColor(Color.parseColor("#00FF88"))
-            setPadding(20, 12, 20, 12)
+            setPadding(24, 16, 24, 16)
         }
         btnToggleRef = btnToggle
 
@@ -144,28 +146,39 @@ class ClickerAccessibilityService : AccessibilityService() {
             text = "--ms"
             textSize = 13f
             setTextColor(Color.parseColor("#FFCC00"))
-            setPadding(14, 10, 14, 10)
+            setPadding(14, 12, 14, 12)
         }
         txtPingRef = txtPing
 
         val btnClose = TextView(this).apply {
             text = "✕"
-            textSize = 17f
+            textSize = 18f
             setTextColor(Color.parseColor("#FF2A55"))
-            setPadding(18, 12, 14, 12)
+            setPadding(22, 16, 16, 16)
         }
 
-        btnToggle.setOnClickListener {
-            if (!isClicking) {
-                startClickingLoop()
+        // Trigger immediately on ACTION_DOWN so STOP never misses a finger tap
+        btnToggle.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) {
+                if (!isClicking) {
+                    startClickingLoop()
+                } else {
+                    stopClickingLoop()
+                }
+                true
             } else {
-                stopClickingLoop()
+                false
             }
         }
 
-        btnClose.setOnClickListener {
-            stopClickingLoop()
-            removeFloatingWidgets()
+        btnClose.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) {
+                stopClickingLoop()
+                removeFloatingWidgets()
+                true
+            } else {
+                false
+            }
         }
 
         btnDrag.setOnTouchListener(object : View.OnTouchListener {
@@ -279,26 +292,28 @@ class ClickerAccessibilityService : AccessibilityService() {
         val centerY = targetParams.y + 45f + Random.nextInt(-3, 4)
 
         val path = Path().apply { moveTo(centerX, centerY) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 2L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 1L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (isClicking) {
-                    val delay = Random.nextLong(18L, 26L)
+                    // 40ms-52ms gap ensures human STOP touch is never blocked by OS gesture lock
+                    val delay = Random.nextLong(40L, 52L)
                     handler.postDelayed({ scheduleNextTap() }, delay)
                 }
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
+                // If user touched the screen (e.g. STOP button), yield briefly for human touch
                 if (isClicking) {
-                    handler.postDelayed({ scheduleNextTap() }, 30L)
+                    handler.postDelayed({ scheduleNextTap() }, 80L)
                 }
             }
         }, null)
 
         if (!dispatched && isClicking) {
-            handler.postDelayed({ scheduleNextTap() }, 30L)
+            handler.postDelayed({ scheduleNextTap() }, 60L)
         }
     }
 
