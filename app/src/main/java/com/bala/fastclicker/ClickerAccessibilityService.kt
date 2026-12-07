@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -26,10 +27,12 @@ class ClickerAccessibilityService : AccessibilityService() {
     private lateinit var windowManager: WindowManager
     private var targetView: View? = null
     private var controlBarView: View? = null
+    private var btnToggleRef: TextView? = null
     private lateinit var targetParams: WindowManager.LayoutParams
     private lateinit var controlParams: WindowManager.LayoutParams
 
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile
     private var isClicking = false
 
     override fun onServiceConnected() {
@@ -38,10 +41,20 @@ class ClickerAccessibilityService : AccessibilityService() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     }
 
+    // Volume Down button acts as an instant hardware STOP switch
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+            if (isClicking) {
+                stopClickingLoop()
+                return true
+            }
+        }
+        return super.onKeyEvent(event)
+    }
+
     fun showFloatingWidgets() {
         if (targetView != null) return
 
-        // 1. Target Pointer Circle (80x80 px)
         val targetSize = 90
         targetView = TextView(this).apply {
             text = "+"
@@ -66,7 +79,6 @@ class ClickerAccessibilityService : AccessibilityService() {
             y = 800
         }
 
-        // Make Target Draggable
         targetView?.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
@@ -74,6 +86,7 @@ class ClickerAccessibilityService : AccessibilityService() {
             private var initialTouchY = 0f
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
+                if (isClicking) return false
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         initialX = targetParams.x
@@ -93,51 +106,78 @@ class ClickerAccessibilityService : AccessibilityService() {
             }
         })
 
-        // 2. Floating Control Bar (Play/Stop + Close)
         val barLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(16, 12, 16, 12)
+            setPadding(20, 14, 20, 14)
             background = GradientDrawable().apply {
-                cornerRadius = 40f
-                setColor(Color.parseColor("#DD181818"))
-                setStroke(3, Color.parseColor("#444444"))
+                cornerRadius = 45f
+                setColor(Color.parseColor("#EE181818"))
+                setStroke(4, Color.parseColor("#00FF88"))
             }
+        }
+
+        val btnDrag = TextView(this).apply {
+            text = "⠿"
+            textSize = 18f
+            setTextColor(Color.LTGRAY)
+            setPadding(16, 12, 20, 12)
         }
 
         val btnToggle = TextView(this).apply {
             text = "▶ START"
-            textSize = 14f
+            textSize = 16f
             setTextColor(Color.parseColor("#00FF88"))
-            setPadding(24, 12, 24, 12)
+            setPadding(28, 14, 28, 14)
         }
+        btnToggleRef = btnToggle
 
         val btnClose = TextView(this).apply {
             text = "✕"
-            textSize = 16f
+            textSize = 18f
             setTextColor(Color.parseColor("#FF2A55"))
-            setPadding(24, 12, 20, 12)
+            setPadding(24, 14, 20, 14)
         }
 
         btnToggle.setOnClickListener {
             if (!isClicking) {
-                isClicking = true
-                btnToggle.text = "⏸ STOP"
-                btnToggle.setTextColor(Color.parseColor("#FFCC00"))
-                // Make target untouchable so clicks pass straight through to the game
-                targetParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                windowManager.updateViewLayout(targetView, targetParams)
                 startClickingLoop()
             } else {
-                stopClickingLoop(btnToggle)
+                stopClickingLoop()
             }
         }
 
         btnClose.setOnClickListener {
-            stopClickingLoop(btnToggle)
+            stopClickingLoop()
             removeFloatingWidgets()
         }
 
+        btnDrag.setOnTouchListener(object : View.OnTouchListener {
+            private var initialX = 0
+            private var initialY = 0
+            private var initialTouchX = 0f
+            private var initialTouchY = 0f
+
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialX = controlParams.x
+                        initialY = controlParams.y
+                        initialTouchX = event.rawX
+                        initialTouchY = event.rawY
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        controlParams.x = initialX + (event.rawX - initialTouchX).toInt()
+                        controlParams.y = initialY + (event.rawY - initialTouchY).toInt()
+                        windowManager.updateViewLayout(controlBarView, controlParams)
+                        return true
+                    }
+                }
+                return false
+            }
+        })
+
+        barLayout.addView(btnDrag)
         barLayout.addView(btnToggle)
         barLayout.addView(btnClose)
         controlBarView = barLayout
@@ -151,79 +191,62 @@ class ClickerAccessibilityService : AccessibilityService() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 100
-            y = 300
+            y = 250
         }
-
-        // Make Control Bar Draggable
-        controlBarView?.setOnTouchListener(object : View.OnTouchListener {
-            private var initialX = 0
-            private var initialY = 0
-            private var initialTouchX = 0f
-            private var initialTouchY = 0f
-
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        initialX = controlParams.x
-                        initialY = controlParams.y
-                        initialTouchX = event.rawX
-                        initialTouchY = event.rawY
-                        return false
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        controlParams.x = initialX + (event.rawX - initialTouchX).toInt()
-                        controlParams.y = initialY + (event.rawY - initialTouchY).toInt()
-                        windowManager.updateViewLayout(controlBarView, controlParams)
-                        return true
-                    }
-                }
-                return false
-            }
-        })
 
         windowManager.addView(targetView, targetParams)
         windowManager.addView(controlBarView, controlParams)
     }
 
     private fun startClickingLoop() {
-        val runnable = object : Runnable {
-            override fun run() {
-                if (!isClicking) return
+        isClicking = true
+        btnToggleRef?.text = "⏸ STOP"
+        btnToggleRef?.setTextColor(Color.parseColor("#FFCC00"))
 
-                // Calculate center of the target circle + tiny random jitter (±3px)
-                val centerX = targetParams.x + 45f + Random.nextInt(-3, 4)
-                val centerY = targetParams.y + 45f + Random.nextInt(-3, 4)
+        targetParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        targetView?.let { windowManager.updateViewLayout(it, targetParams) }
 
-                dispatchFastTap(centerX, centerY)
+        scheduleNextTap()
+    }
 
-                // Ultra-fast interval with slight randomization (14ms - 21ms)
-                val nextDelay = Random.nextLong(14L, 22L)
-                handler.postDelayed(this, nextDelay)
+    private fun scheduleNextTap() {
+        if (!isClicking) return
+
+        val centerX = targetParams.x + 45f + Random.nextInt(-3, 4)
+        val centerY = targetParams.y + 45f + Random.nextInt(-3, 4)
+
+        val path = Path().apply { moveTo(centerX, centerY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 2L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (isClicking) {
+                    val delay = Random.nextLong(18L, 26L)
+                    handler.postDelayed({ scheduleNextTap() }, delay)
+                }
             }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (isClicking) {
+                    handler.postDelayed({ scheduleNextTap() }, 30L)
+                }
+            }
+        }, null)
+
+        if (!dispatched && isClicking) {
+            handler.postDelayed({ scheduleNextTap() }, 30L)
         }
-        handler.post(runnable)
     }
 
-    private fun dispatchFastTap(x: Float, y: Float) {
-        val path = Path().apply {
-            moveTo(x, y)
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 1L)
-        val gesture = GestureDescription.Builder()
-            .addStroke(stroke)
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    private fun stopClickingLoop(btnToggle: TextView) {
+    private fun stopClickingLoop() {
         isClicking = false
         handler.removeCallbacksAndMessages(null)
-        btnToggle.text = "▶ START"
-        btnToggle.setTextColor(Color.parseColor("#00FF88"))
+        btnToggleRef?.text = "▶ START"
+        btnToggleRef?.setTextColor(Color.parseColor("#00FF88"))
         targetParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        if (targetView != null) {
-            windowManager.updateViewLayout(targetView, targetParams)
-        }
+        targetView?.let { windowManager.updateViewLayout(it, targetParams) }
     }
 
     private fun removeFloatingWidgets() {
@@ -231,13 +254,13 @@ class ClickerAccessibilityService : AccessibilityService() {
         controlBarView?.let { windowManager.removeView(it) }
         targetView = null
         controlBarView = null
+        btnToggleRef = null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {
-        isClicking = false
-        handler.removeCallbacksAndMessages(null)
+        stopClickingLoop()
     }
 
     override fun onDestroy() {
@@ -246,4 +269,3 @@ class ClickerAccessibilityService : AccessibilityService() {
         instance = null
     }
 }
-
