@@ -14,6 +14,8 @@ import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var tvStatus: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -25,11 +27,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "FAST CLICKER PRO v2"
+            text = "FAST CLICKER PRO v3"
             textSize = 24f
             setTextColor(Color.parseColor("#00FF88"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 40)
+            setPadding(0, 0, 0, 20)
+        }
+
+        tvStatus = TextView(this).apply {
+            text = "Checking status..."
+            textSize = 14f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 32)
         }
 
         val btnOverlay = Button(this).apply {
@@ -59,7 +69,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val btnLaunch = Button(this).apply {
-            text = "3. START FLOATING WIDGET"
+            text = "3. START FLOATING WIDGET (5s BURST)"
             setBackgroundColor(Color.parseColor("#00FF88"))
             setTextColor(Color.BLACK)
             setOnClickListener {
@@ -69,7 +79,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 val service = ClickerAccessibilityService.instance
                 if (service == null) {
-                    Toast.makeText(this@MainActivity, "Please enable Accessibility Service first", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Enable Accessibility (Allow restricted settings if blocked)",
+                        Toast.LENGTH_LONG
+                    ).show()
                 } else {
                     service.showFloatingWidgets()
                     moveTaskToBack(true)
@@ -77,16 +91,29 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val space1 = TextView(this).apply { height = 24 }
-        val space2 = TextView(this).apply { height = 40 }
-
         layout.addView(title)
+        layout.addView(tvStatus)
         layout.addView(btnOverlay)
-        layout.addView(space1)
+        layout.addView(TextView(this).apply { height = 24 })
         layout.addView(btnAccessibility)
-        layout.addView(space2)
+        layout.addView(TextView(this).apply { height = 40 })
         layout.addView(btnLaunch)
 
         setContentView(layout)
+        refreshStatus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshStatus()
+    }
+
+    private fun refreshStatus() {
+        val overlayOk = Settings.canDrawOverlays(this)
+        val serviceOk = ClickerAccessibilityService.instance != null
+        tvStatus.text = "Overlay: ${if (overlayOk) "ON" else "OFF"}  |  Accessibility: ${if (serviceOk) "CONNECTED" else "OFF"}"
+        tvStatus.setTextColor(
+            if (overlayOk && serviceOk) Color.parseColor("#00FF88") else Color.parseColor("#FFCC00")
+        )
     }
 }
