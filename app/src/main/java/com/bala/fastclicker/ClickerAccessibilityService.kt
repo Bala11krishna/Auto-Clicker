@@ -27,6 +27,7 @@ class ClickerAccessibilityService : AccessibilityService() {
 
     companion object {
         var instance: ClickerAccessibilityService? = null
+        private const val BURST_DURATION_MS = 5000L
     }
 
     private lateinit var windowManager: WindowManager
@@ -37,13 +38,30 @@ class ClickerAccessibilityService : AccessibilityService() {
     private lateinit var targetParams: WindowManager.LayoutParams
     private lateinit var controlParams: WindowManager.LayoutParams
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val clickHandler = Handler(Looper.getMainLooper())
+    private val uiHandler = Handler(Looper.getMainLooper())
     private val pingExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var isClicking = false
     @Volatile
     private var isWidgetVisible = false
+    private var burstEndTimeMs = 0L
+
+    private val autoStopRunnable = Runnable {
+        stopClickingLoop()
+    }
+
+    private val clickRunnable = object : Runnable {
+        override fun run() {
+            if (!isClicking) return
+            if (SystemClock.elapsedRealtime() >= burstEndTimeMs) {
+                stopClickingLoop()
+                return
+            }
+            dispatchSingleTap()
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -135,7 +153,7 @@ class ClickerAccessibilityService : AccessibilityService() {
         }
 
         val btnToggle = TextView(this).apply {
-            text = "▶ START"
+            text = "▶ 5S"
             textSize = 16f
             setTextColor(Color.parseColor("#00FF88"))
             setPadding(24, 16, 24, 16)
@@ -157,11 +175,10 @@ class ClickerAccessibilityService : AccessibilityService() {
             setPadding(22, 16, 16, 16)
         }
 
-        // Trigger immediately on ACTION_DOWN so STOP never misses a finger tap
         btnToggle.setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_DOWN) {
                 if (!isClicking) {
-                    startClickingLoop()
+                    startBurstClicking()
                 } else {
                     stopClickingLoop()
                 }
@@ -235,7 +252,7 @@ class ClickerAccessibilityService : AccessibilityService() {
         pingExecutor.execute {
             while (isWidgetVisible) {
                 val rtt = measureTcpLatency("dynamodb.us-east-1.amazonaws.com", 443)
-                handler.post {
+                uiHandler.post {
                     if (!isWidgetVisible) return@post
                     if (rtt >= 0) {
                         txtPingRef?.text = "${rtt}ms"
@@ -273,8 +290,11 @@ class ClickerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun startClickingLoop() {
+    private fun startBurstClicking() {
+        stopClickingLoop()
         isClicking = true
+        burstEndTimeMs = SystemClock.elapsedRealtime() + BURST_DURATION_MS
+
         btnToggleRef?.text = "⏸ STOP"
         btnToggleRef?.setTextColor(Color.parseColor("#FFCC00"))
 
@@ -282,54 +302,71 @@ class ClickerAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         targetView?.let { windowManager.updateViewLayout(it, targetParams) }
 
-        scheduleNextTap()
+        clickHandler.postDelayed(autoStopRunnable, BURST_DURATION_MS)
+        clickHandler.post(clickRunnable)
     }
 
-    private fun scheduleNextTap() {
+    private fun dispatchSingleTap() {
         if (!isClicking) return
 
         val centerX = targetParams.x + 45f + Random.nextInt(-3, 4)
         val centerY = targetParams.y + 45f + Random.nextInt(-3, 4)
 
         val path = Path().apply { moveTo(centerX, centerY) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 1L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 12L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (isClicking) {
-                    // 40ms-52ms gap ensures human STOP touch is never blocked by OS gesture lock
-                    val delay = Random.nextLong(40L, 52L)
-                    handler.postDelayed({ scheduleNextTap() }, delay)
+                if (!isClicking || SystemClock.elapsedRealtime() >= burstEndTimeMs) {
+                    stopClickingLoop()
+                    return
                 }
+                val delay = Random.nextLong(38L, 50L)
+                clickHandler.postDelayed(clickRunnable, delay)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                // If user touched the screen (e.g. STOP button), yield briefly for human touch
-                if (isClicking) {
-                    handler.postDelayed({ scheduleNextTap() }, 80L)
+                if (!isClicking || SystemClock.elapsedRealtime() >= burstEndTimeMs) {
+                    stopClickingLoop()
+                    return
                 }
+                clickHandler.postDelayed(clickRunnable, 80L)
             }
-        }, null)
+        }, clickHandler)
 
-        if (!dispatched && isClicking) {
-            handler.postDelayed({ scheduleNextTap() }, 60L)
+        if (!dispatched) {
+            clickHandler.postDelayed(clickRunnable, 60L)
         }
     }
 
     private fun stopClickingLoop() {
         isClicking = false
-        handler.removeCallbacksAndMessages(null)
-        btnToggleRef?.text = "▶ START"
-        btnToggleRef?.setTextColor(Color.parseColor("#00FF88"))
-        targetParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        targetView?.let { windowManager.updateViewLayout(it, targetParams) }
+        clickHandler.removeCallbacksAndMessages(null)
+        if (::targetParams.isInitialized && targetView != null) {
+            targetParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            try {
+                windowManager.updateViewLayout(targetView, targetParams)
+            } catch (_: Exception) {
+            }
+        }
+        uiHandler.post {
+            btnToggleRef?.text = "▶ 5S"
+            btnToggleRef?.setTextColor(Color.parseColor("#00FF88"))
+        }
     }
 
     private fun removeFloatingWidgets() {
         isWidgetVisible = false
-        targetView?.let { windowManager.removeView(it) }
-        controlBarView?.let { windowManager.removeView(it) }
+        uiHandler.removeCallbacksAndMessages(null)
+        try {
+            targetView?.let { windowManager.removeView(it) }
+        } catch (_: Exception) {
+        }
+        try {
+            controlBarView?.let { windowManager.removeView(it) }
+        } catch (_: Exception) {
+        }
         targetView = null
         controlBarView = null
         btnToggleRef = null
@@ -343,9 +380,10 @@ class ClickerAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
+        stopClickingLoop()
         removeFloatingWidgets()
         pingExecutor.shutdownNow()
         instance = null
+        super.onDestroy()
     }
 }
